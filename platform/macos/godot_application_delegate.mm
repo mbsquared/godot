@@ -36,6 +36,7 @@
 #import "native_menu_macos.h"
 #import "os_macos.h"
 
+#import "core/config/engine.h"
 #import "core/os/main_loop.h"
 #import "main/main.h"
 
@@ -181,39 +182,54 @@ static const char *godot_ac_ctx = "gd_accessibility_observer_ctx";
 
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
 	List<String> args;
+	List<String> files;
 	for (NSURL *url in urls) {
 		if ([url isFileURL]) {
 			args.push_back(String::utf8([url.path UTF8String]));
+			files.push_back(String::utf8([url.path UTF8String]));
 		} else {
 			args.push_back(vformat("--uri=\"%s\"", String::utf8([url.absoluteString UTF8String])));
 		}
 	}
-	if (!args.is_empty()) {
-		if (os_mac->get_main_loop()) {
-			// Application is already running, open a new instance with the URL/files as command line arguments.
+	[self openArguments:args files:files];
+}
+
+// CRUMB: one route for both open callbacks. Running: files go to the running app (OS.take_pending_open_files)
+// instead of a second process, and only a non-file URL still starts one. Starting: the arguments are added
+// to the command line even when it already has some (a Steam launch option), where before they were dropped.
+- (void)openArguments:(const List<String> &)args files:(const List<String> &)files {
+	if (args.is_empty()) {
+		return;
+	}
+	if (os_mac->get_main_loop()) {
+		// The editor and the project manager keep upstream's behaviour: a file opens in a new instance.
+		bool tool_run = false;
+#ifdef TOOLS_ENABLED
+		tool_run = Engine::get_singleton()->is_editor_hint() || Engine::get_singleton()->is_project_manager_hint();
+#endif
+		if (!tool_run && files.size() == args.size()) {
+			os_mac->add_pending_open_files(files);
+		} else {
 			os_mac->create_instance(args);
-		} else if (os_mac->get_cmd_argc() == 0) {
-			// Application is just started, add to the list of command line arguments and continue.
-			os_mac->set_cmdline_platform_args(args);
 		}
+	} else {
+		List<String> all = os_mac->get_cmdline_platform_args();
+		for (const String &arg : args) {
+			all.push_back(arg);
+		}
+		os_mac->set_cmdline_platform_args(all);
 	}
 }
 
 - (void)application:(NSApplication *)sender openFiles:(NSArray<NSString *> *)filenames {
+	// CRUMB: each name is already a plain path. Read through URLWithString, a path with a space or another
+	// character a URL must escape came back nil and the file was lost.
 	List<String> args;
 	for (NSString *filename in filenames) {
-		NSURL *url = [NSURL URLWithString:filename];
-		args.push_back(String::utf8([url.path UTF8String]));
+		args.push_back(String::utf8([filename UTF8String]));
 	}
-	if (!args.is_empty()) {
-		if (os_mac->get_main_loop()) {
-			// Application is already running, open a new instance with the URL/files as command line arguments.
-			os_mac->create_instance(args);
-		} else if (os_mac->get_cmd_argc() == 0) {
-			// Application is just started, add to the list of command line arguments and continue.
-			os_mac->set_cmdline_platform_args(args);
-		}
-	}
+	[self openArguments:args files:args];
+	[sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
 }
 
 - (void)applicationDidResignActive:(NSNotification *)notification {

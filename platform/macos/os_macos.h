@@ -51,6 +51,8 @@ class OS_MacOS : public OS_Unix {
 	CrashHandler crash_handler;
 
 	List<String> launch_service_args;
+	// CRUMB: files Finder asked the running app to open, until the app takes them.
+	Vector<String> pending_open_files;
 
 	CGFloat _weight_to_ct(int p_weight) const;
 	CGFloat _stretch_to_ct(int p_stretch) const;
@@ -100,6 +102,8 @@ public:
 
 	virtual void set_cmdline_platform_args(const List<String> &p_args);
 	virtual List<String> get_cmdline_platform_args() const override;
+	void add_pending_open_files(const List<String> &p_files);
+	virtual Vector<String> take_pending_open_files() override;
 
 	virtual void load_shell_environment() const override;
 

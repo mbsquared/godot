@@ -221,6 +221,8 @@ public:
 	virtual List<String> get_cmdline_args() const { return _cmdline; }
 	virtual List<String> get_cmdline_user_args() const { return _user_args; }
 	virtual List<String> get_cmdline_platform_args() const { return List<String>(); }
+	// CRUMB: files the OS asked this already running app to open (macOS Finder), taken once each.
+	virtual Vector<String> take_pending_open_files() { return Vector<String>(); }
 	virtual String get_model_name() const;
 
 	bool is_layered_allowed() const { return _allow_layered; }

@@ -42,6 +42,11 @@
 int main(int argc, char **argv) {
 	godot_init_profiler();
 
+	// CRUMB: AppKit must not turn command-line arguments into open-document events. The open callbacks now add
+	// their files to the command line even when it already has arguments (a Steam launch option), so a file
+	// given on the command line would otherwise arrive twice. Finder and LaunchServices opens still arrive.
+	[[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO" }];
+
 #if defined(VULKAN_ENABLED)
 	setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1); // MoltenVK - enable full component swizzling support.
 	setenv("MVK_CONFIG_SWAPCHAIN_MIN_MAG_FILTER_USE_NEAREST", "0", 1); // MoltenVK - use linear surface scaling. TODO: remove when full DPI scaling is implemented.

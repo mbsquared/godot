@@ -276,6 +276,23 @@ List<String> OS_MacOS::get_cmdline_platform_args() const {
 	return launch_service_args;
 }
 
+// CRUMB: a file opened from Finder while the app runs is queued here and the app is told it gained focus,
+// which the app answers by taking the queue (CRUMB's LaunchFiles). Both run on the main thread.
+void OS_MacOS::add_pending_open_files(const List<String> &p_files) {
+	for (const String &f : p_files) {
+		pending_open_files.push_back(f);
+	}
+	if (get_main_loop()) {
+		get_main_loop()->notification(MainLoop::NOTIFICATION_APPLICATION_FOCUS_IN);
+	}
+}
+
+Vector<String> OS_MacOS::take_pending_open_files() {
+	Vector<String> taken = pending_open_files;
+	pending_open_files.clear();
+	return taken;
+}
+
 void OS_MacOS::load_shell_environment() const {
 	static bool shell_env_loaded = false;
 	if (unlikely(!shell_env_loaded)) {

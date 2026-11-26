@@ -57,6 +57,7 @@
 #include "core/version.h"
 #include "drivers/register_driver_types.h"
 #include "main/app_icon.gen.h"
+#include "main/crumb_handoff.h" // CRUMB
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/splash.gen.h"
@@ -2180,6 +2181,14 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	// Initialize user data dir.
 	OS::get_singleton()->ensure_user_data_dir();
+
+	// CRUMB: a launch with design or part files hands them to a CRUMB already running and exits here, before
+	// any window exists (main/crumb_handoff.cpp). Never for the editor, a command-line tool or headless.
+	if (!editor && !project_manager && !cmdline_tool && display_driver != NULL_DISPLAY_DRIVER &&
+			crumb_handoff_to_running_instance(main_args)) {
+		exit_err = ERR_HELP; // Hack to force an early exit in `main()` with a success code.
+		goto error;
+	}
 
 	OS::get_singleton()->set_low_processor_usage_mode(GLOBAL_DEF("application/run/low_processor_mode", false));
 	OS::get_singleton()->set_low_processor_usage_mode_sleep_usec(

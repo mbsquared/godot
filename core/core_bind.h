@@ -243,6 +243,7 @@ public:
 	String get_version_alias() const;
 	Vector<String> get_cmdline_args();
 	Vector<String> get_cmdline_user_args();
+	Vector<String> take_pending_open_files(); // CRUMB
 
 	Vector<String> get_video_adapter_driver_info() const;
 

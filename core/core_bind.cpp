@@ -516,6 +516,11 @@ Vector<String> OS::get_cmdline_args() {
 	return cmdlinev;
 }
 
+// CRUMB: files the OS asked the running app to open since the last call (macOS; empty elsewhere).
+Vector<String> OS::take_pending_open_files() {
+	return ::OS::get_singleton()->take_pending_open_files();
+}
+
 Vector<String> OS::get_cmdline_user_args() {
 	List<String> cmdline = ::OS::get_singleton()->get_cmdline_user_args();
 	Vector<String> cmdlinev;
@@ -799,6 +804,7 @@ void OS::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_version_alias"), &OS::get_version_alias);
 	ClassDB::bind_method(D_METHOD("get_cmdline_args"), &OS::get_cmdline_args);
 	ClassDB::bind_method(D_METHOD("get_cmdline_user_args"), &OS::get_cmdline_user_args);
+	ClassDB::bind_method(D_METHOD("take_pending_open_files"), &OS::take_pending_open_files); // CRUMB
 
 	ClassDB::bind_method(D_METHOD("get_video_adapter_driver_info"), &OS::get_video_adapter_driver_info);
 
