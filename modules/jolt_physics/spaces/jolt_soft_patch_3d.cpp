@@ -51,6 +51,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 
 namespace {
 
@@ -64,6 +65,17 @@ constexpr int ACTIVE_SET_CAP = 8; // active-set passes (brief 3.1)
 constexpr int N_SLICES = 24; // slices of a Line patch's strip model
 constexpr int MAX_POLY = 72; // a supporting face has at most 32 vertices; clipping adds at most one per edge
 constexpr double PI = 3.14159265358979323846;
+
+// Scratch kept per call site and per thread, made on the heap the first time that thread needs it. As plain thread_local
+// objects these came to about 1 MB of the executable's static TLS, which glibc carves out of every new thread's stack.
+// .NET starts its own runtime threads with 256 KB stacks, so on Linux it could not start them and the process aborted at
+// launch. Windows and macOS keep TLS off the thread stack.
+#define SOFT_PATCH_SCRATCH(m_type, m_name) \
+	thread_local std::unique_ptr<m_type> m_name##_owner = std::make_unique<m_type>(); \
+	m_type &m_name = *m_name##_owner
+#define SOFT_PATCH_SCRATCH_ARRAY(m_type, m_count, m_name) \
+	thread_local std::unique_ptr<m_type[]> m_name##_owner = std::make_unique<m_type[]>(m_count); \
+	m_type *m_name = m_name##_owner.get()
 
 // ---------------------------------------------------------------------------------------------------------------
 // The split law's coefficients (design 2.2): p = (E/h) w + q, lam2 q - lap q = kI w, q = 0 on free edges. kI is
@@ -461,7 +473,7 @@ bool face_grid(const Poly &p_soft_ccw, const PartnerSet &p_partners, double p_d0
 		active[k] = p_active0 != nullptr ? (p_active0[k] && cont[k] && dom[k]) : (cont[k] && d[k] > 0.0 && dom[k]);
 	}
 
-	thread_local QSystem scratch_system;
+	SOFT_PATCH_SCRATCH(QSystem, scratch_system);
 	QSystem *sys = &scratch_system;
 	double q[MAX_CELLS], p[MAX_CELLS];
 	int passes = 0;
@@ -693,7 +705,7 @@ bool face_law(const Poly &p_soft, const PartnerSet &p_partners, double p_d0, dou
 	r_law.kt_y = full.kt_y;
 	r_law.kt_xy = full.kt_xy;
 
-	thread_local FaceFig scratch_half;
+	SOFT_PATCH_SCRATCH(FaceFig, scratch_half);
 	FaceFig *half = &scratch_half;
 	if (face_grid(soft_ccw, p_partners, p_d0, p_gx, p_gy, p_co, bx0, bx1, by0, by1, full.grid.nl / 2, N_SHORT / 2, nullptr, *half) && !half->empty && half->F > 0.0) {
 		auto rich = [](double p_full, double p_half) { return (4.0 * p_full - p_half) / 3.0; };
@@ -2010,7 +2022,7 @@ bool f2_figures(F2Law &r_law, const double *p_Ac, const double *p_pc, const doub
 // depths (F2_EDGE_TOL). p_tail: the last step's contact sets and the held slide's memory, or null. False when the patch
 // presses nothing.
 bool f2_face_law(const Poly &p_soft, const PartnerSet &p_partners, double p_d0, double p_gx, double p_gy, double p_E, double p_K, double p_h, double p_mu, double p_edge_tol, const F2Tail *p_tail, F2Law &r_law, F2Capture *r_cap = nullptr) {
-	thread_local F2Work scratch_work;
+	SOFT_PATCH_SCRATCH(F2Work, scratch_work);
 	F2Work &w = scratch_work;
 	r_law.empty = true;
 	r_law.field[0].solved = false;
@@ -2034,8 +2046,8 @@ bool f2_face_law(const Poly &p_soft, const PartnerSet &p_partners, double p_d0, 
 	// The contactable region: the soft face clipped by each partner face
 	Poly soft = p_soft;
 	make_ccw(soft);
-	thread_local PartnerSet scratch_partners;
-	thread_local Poly scratch_pieces[MAX_PARTNERS];
+	SOFT_PATCH_SCRATCH(PartnerSet, scratch_partners);
+	SOFT_PATCH_SCRATCH_ARRAY(Poly, MAX_PARTNERS, scratch_pieces);
 	PartnerSet &partners = scratch_partners;
 	partners = p_partners;
 	Poly *pieces = scratch_pieces;
@@ -2380,8 +2392,8 @@ bool f2_face_law(const Poly &p_soft, const PartnerSet &p_partners, double p_d0, 
 	}
 	const double dir_x[4] = { -1.0, 1.0, 0.0, 0.0 }, dir_y[4] = { 0.0, 0.0, -1.0, 1.0 };
 	// each polygon's edges once, not once a cell and direction
-	thread_local F3Edges scratch_soft_edges;
-	thread_local F3Edges scratch_partner_edges[MAX_PARTNERS];
+	SOFT_PATCH_SCRATCH(F3Edges, scratch_soft_edges);
+	SOFT_PATCH_SCRATCH_ARRAY(F3Edges, MAX_PARTNERS, scratch_partner_edges);
 	F3Edges &soft_edges = scratch_soft_edges;
 	F3Edges *partner_edges = scratch_partner_edges;
 	f3_edges(soft, soft_edges);
@@ -2947,7 +2959,7 @@ JoltSoftFaceReuseCache::Outcome f2_face_reuse(F2Reuse &r_e, const Poly &p_soft, 
 	const double rot = b.rot;
 	{
 		const double cgr = std::cos(-rot), sgr = std::sin(-rot);
-		thread_local PartnerSet scratch_now;
+		SOFT_PATCH_SCRATCH(PartnerSet, scratch_now);
 		PartnerSet &now = scratch_now;
 		now.n = p_partners.n;
 		for (int i = 0; i < p_partners.n; ++i) {
@@ -3030,8 +3042,9 @@ JoltSoftFaceReuseCache::Outcome f2_face_reuse(F2Reuse &r_e, const Poly &p_soft, 
 	o.Phi = Phi;
 	o.wts[0] = lub_solved ? 1.0 - Phi : 0.0;
 	o.wts[1] = Phi;
-	thread_local double scratch_pc[F2_MAX_CELLS];
-	thread_local double scratch_m[2][F2_MAX_CELLS];
+	SOFT_PATCH_SCRATCH_ARRAY(double, F2_MAX_CELLS, scratch_pc);
+	thread_local std::unique_ptr<double[][F2_MAX_CELLS]> scratch_m_owner = std::make_unique<double[][F2_MAX_CELLS]>(2);
+	double(*scratch_m)[F2_MAX_CELLS] = scratch_m_owner.get();
 	double *pcell = scratch_pc;
 	double(*mpost)[F2_MAX_CELLS] = scratch_m;
 	for (int k = 0; k < g.n; ++k) {
@@ -3070,7 +3083,7 @@ JoltSoftFaceReuseCache::Outcome f2_face_reuse(F2Reuse &r_e, const Poly &p_soft, 
 
 // CRUMB_SOFT_FACE_REUSE_CHECK: the law built beside a reuse, into scratch the patch never reads, held against it
 void f2_reuse_check(const F2Reuse &p_e, JoltSoftFaceReuseCache &r_cache, const Poly &p_soft, const PartnerSet &p_partners, double p_d0, double p_gx, double p_gy, double p_E, double p_K, double p_h, double p_mu, const F2Tail &p_tail) {
-	thread_local F2Law scratch_check;
+	SOFT_PATCH_SCRATCH(F2Law, scratch_check);
 	F2Law &L = scratch_check;
 	const F2Law &o = p_e.out;
 	JoltSoftFaceReuseCache::CheckStats &st = r_cache.check_stats;
@@ -3136,8 +3149,8 @@ bool f2_face_cached(F2Reuse &r_e, JoltSoftFaceReuseCache &r_cache, const Poly &p
 	const bool twice = r_e.step == step;
 	const bool last = r_e.step != 0 && r_e.step + 1 == step;
 	r_e.step = step;
-	thread_local Poly scratch_soft;
-	thread_local PartnerSet scratch_partners;
+	SOFT_PATCH_SCRATCH(Poly, scratch_soft);
+	SOFT_PATCH_SCRATCH(PartnerSet, scratch_partners);
 	Poly &soft = scratch_soft;
 	PartnerSet &partners = scratch_partners;
 	copy_poly(p_soft, soft);
@@ -4135,7 +4148,7 @@ bool curved_outside(bool p_line, double p_s0, double p_R, const Coeffs &p_co, do
 			}
 			active[k] = cont[k] && d[k] > 0.0 && dom[k];
 		}
-		thread_local QSystem scratch_curved_system;
+		SOFT_PATCH_SCRATCH(QSystem, scratch_curved_system);
 		QSystem *sys = &scratch_curved_system;
 		double q[MAX_CELLS], p[MAX_CELLS];
 		bool ok = true;
@@ -4234,8 +4247,8 @@ bool curved_outside(bool p_line, double p_s0, double p_R, const Coeffs &p_co, do
 		return true;
 	};
 
-	thread_local FaceFig scratch_curved_full;
-	thread_local FaceFig scratch_curved_half;
+	SOFT_PATCH_SCRATCH(FaceFig, scratch_curved_full);
+	SOFT_PATCH_SCRATCH(FaceFig, scratch_curved_half);
 	FaceFig *full = &scratch_curved_full;
 	FaceFig *half = &scratch_curved_half;
 	bool ok = solve(0, N_SHORT, *full) && !full->empty;
@@ -5233,7 +5246,7 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 		make_ccw(partners.face[0]);
 		bool follower = false;
 		if (soft.kind == JoltSoftSurface3D::KIND_LAYER || soft.kind == JoltSoftSurface3D::KIND_LUMPED) {
-			thread_local PartnerSet scratch_set;
+			SOFT_PATCH_SCRATCH(PartnerSet, scratch_set);
 			PartnerSet *set = &scratch_set;
 			Poly soft_ccw = soft_poly;
 			make_ccw(soft_ccw);
@@ -5291,7 +5304,7 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 		if (partners.n > 1) {
 			// The leading face's deepest point is the whole footprint's (a level contact: the footprint's centroid), so a
 			// first touch's impact row and the core guard act where the whole field does, not off at its own face
-			thread_local Poly scratch_pieces[MAX_PARTNERS];
+			SOFT_PATCH_SCRATCH_ARRAY(Poly, MAX_PARTNERS, scratch_pieces);
 			Poly *pieces = scratch_pieces;
 			int num_pieces = 0;
 			double dm = -1e300;
@@ -5346,8 +5359,8 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 				// The lead's decision 5: each side's layer with a lubricated face, compliances in series
 				const Coeffs c1 = split_coeffs(s1->modulus, s1->bulk_modulus, s1->thickness, true);
 				const Coeffs c2 = split_coeffs(s2->modulus, s2->bulk_modulus, s2->thickness, true);
-				thread_local FaceLaw scratch_l1;
-				thread_local FaceLaw scratch_l2;
+				SOFT_PATCH_SCRATCH(FaceLaw, scratch_l1);
+				SOFT_PATCH_SCRATCH(FaceLaw, scratch_l2);
 				FaceLaw *l1 = &scratch_l1;
 				FaceLaw *l2 = &scratch_l2;
 				const bool ok1 = face_law(soft_poly, partners, 1.0, 0.0, 0.0, c1, nullptr, *l1);
@@ -5367,9 +5380,9 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 			}
 		}
 
-		thread_local FaceLaw scratch_law;
+		SOFT_PATCH_SCRATCH(FaceLaw, scratch_law);
 		FaceLaw *law = &scratch_law;
-		thread_local F2Law scratch_law_v2;
+		SOFT_PATCH_SCRATCH(F2Law, scratch_law_v2);
 		F2Law *law2 = &scratch_law_v2;
 		// A Layer face against a partner that is not a Layer takes the face law v2 (Stage 1c-b desk A); two Layer faces keep
 		// the split law in the lead's decision 5
@@ -5414,7 +5427,7 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 			// The overlap with each partner face (one, or the coplanar ones of brief 5.2), and its pressed part
 			double whole_A = 0.0;
 			PolyMoments m;
-			thread_local Poly scratch_acts[MAX_PARTNERS];
+			SOFT_PATCH_SCRATCH_ARRAY(Poly, MAX_PARTNERS, scratch_acts);
 			Poly *acts = scratch_acts;
 			int num_acts = 0;
 			for (int i = 0; i < partners.n; ++i) {
@@ -5686,13 +5699,13 @@ bool jolt_build_soft_patch(const JoltSoftPatchInput &p_in, JPH::SoftContactPatch
 			double k_ref = kn;
 			if (!pressed || onset_pending) {
 				if (face_v2) {
-					thread_local F2Law scratch_ref_v2;
+					SOFT_PATCH_SCRATCH(F2Law, scratch_ref_v2);
 					F2Law *ref2 = &scratch_ref_v2;
 					if (f2_face_law(soft_poly, partners, 1.0, 0.0, 0.0, soft.modulus, soft.bulk_modulus, soft.thickness, mu, F2_EDGE_TOL, nullptr, *ref2) && !ref2->empty) {
 						k_ref = ref2->k_n;
 					}
 				} else {
-					thread_local FaceLaw scratch_ref;
+					SOFT_PATCH_SCRATCH(FaceLaw, scratch_ref);
 					FaceLaw *ref = &scratch_ref;
 					if (face_law(soft_poly, partners, 1.0 * share, 0.0, 0.0, co, nullptr, *ref) && !ref->empty) {
 						k_ref = ref->k_n * (lubricated_series ? share : table_ratio(false, shape_factor(ref->area, ref->Ixx, ref->Iyy, soft.thickness), mu, kg_of(soft)));
