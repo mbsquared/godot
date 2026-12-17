@@ -142,6 +142,7 @@ private:
 	virtual void _top_level_changed_on_parent();
 
 	void _redraw_callback();
+	bool _snaps_text() const; // CRUMB
 
 	void _enter_canvas();
 	void _exit_canvas();

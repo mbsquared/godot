@@ -2190,6 +2190,15 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		goto error;
 	}
 
+	// CRUMB: a release build opened outside Steam has Steam start it and exits here, before any window exists,
+	// leaving its files for the copy Steam starts (main/crumb_handoff.cpp). 0 turns it off.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/steam_app_id", PROPERTY_HINT_RANGE, "0,2147483647,1"), 0);
+	if (!editor && !project_manager && !cmdline_tool && display_driver != NULL_DISPLAY_DRIVER &&
+			crumb_restart_through_steam(main_args)) {
+		exit_err = ERR_HELP;
+		goto error;
+	}
+
 	OS::get_singleton()->set_low_processor_usage_mode(GLOBAL_DEF("application/run/low_processor_mode", false));
 	OS::get_singleton()->set_low_processor_usage_mode_sleep_usec(
 			GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/low_processor_mode_sleep_usec", PROPERTY_HINT_RANGE, "0,33200,1,or_greater"), 6900)); // Roughly 144 FPS

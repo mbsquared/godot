@@ -425,6 +425,9 @@
 		<member name="application/run/print_header" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the engine header is printed in the console on startup. This header describes the current version of the engine, as well as the renderer being used. This behavior can also be disabled on the command line with the [code]--no-header[/code] option.
 		</member>
+		<member name="application/run/steam_app_id" type="int" setter="" getter="" default="0">
+			The Steam App ID of the project. When set, a release build that was not started by Steam asks Steam to start it and quits before any window opens. [code]0[/code] turns this off.
+		</member>
 		<member name="audio/buses/channel_disable_threshold_db" type="float" setter="" getter="" default="-60.0">
 			Audio buses will disable automatically when sound goes below a given dB threshold for a given time. This saves CPU as effects assigned to that bus will no longer do any processing.
 		</member>
@@ -1243,6 +1246,10 @@
 		</member>
 		<member name="gui/fonts/dynamic_fonts/use_oversampling" type="bool" setter="" getter="" default="true">
 			If set to [code]true[/code] and [member display/window/stretch/mode] is set to [code]"canvas_items"[/code], font and [DPITexture] oversampling is enabled in the main window. Use [member Viewport.oversampling] to control oversampling in other viewports and windows.
+		</member>
+		<member name="gui/fonts/snap_text_at_fractional_scale" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], text in a window whose content scale is not a whole number (such as 1.25 or 1.5) is drawn on whole physical pixels, which keeps it sharp. Text at whole scales, in a [SubViewport], rotated, or zoomed is not affected. Forward+ and Mobile renderers only.
+			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="gui/theme/custom" type="String" setter="" getter="" default="&quot;&quot;">
 			Path to a custom [Theme] resource file to use for the project ([code].theme[/code] or generic [code].tres[/code]/[code].res[/code] extension).

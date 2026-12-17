@@ -15,10 +15,18 @@
 // connects, checks the other end belongs to this same user (as .NET's own CurrentUserOnly client does),
 // writes the files one per line in UTF-8, and is done. Anything that goes wrong (no file, no one listening,
 // a stale endpoint, another user's pipe) returns false and startup carries on, where LaunchFiles tries again.
+//
+// The second half is the restart through Steam (crumb_restart_through_steam below). CRUMB's C# side does that
+// too (SteamManager, LaunchFiles), but again only once its window is up, so opening a file outside Steam showed
+// the app open, close and open again.
 
 #include "crumb_handoff.h"
 
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/json.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 
@@ -28,8 +36,12 @@
 
 #include <aclapi.h>
 #elif defined(UNIX_ENABLED)
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <cstring>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -168,18 +180,22 @@ static bool _send(const String &p_endpoint, const CharString &p_payload) {
 #endif
 }
 
-bool crumb_handoff_to_running_instance(const List<String> &p_args) {
-	// CRUMB's test harness and script runs start many copies with their own files: never handed over.
+// CRUMB's test harness and script runs start many copies with their own files: never handed over or restarted.
+static bool _left_alone(const List<String> &p_args) {
 	if (OS::get_singleton()->get_environment("CRUMB_HARNESS") == "1") {
-		return false;
+		return true;
 	}
 	for (const String &arg : p_args) {
 		if (arg == "-s" || arg == "--script") {
-			return false;
+			return true;
 		}
 	}
+	return false;
+}
 
-	String payload;
+// The existing design and part files on the command line, as full paths, each once.
+static Vector<String> _handed_files(const List<String> &p_args) {
+	Vector<String> files;
 	HashSet<String> seen;
 	const String cwd = OS::get_singleton()->get_cwd();
 	for (const String &arg : p_args) {
@@ -191,9 +207,17 @@ bool crumb_handoff_to_running_instance(const List<String> &p_args) {
 			continue;
 		}
 		seen.insert(file);
-		payload += (payload.is_empty() ? "" : "\n") + file;
+		files.push_back(file);
 	}
-	if (payload.is_empty()) {
+	return files;
+}
+
+bool crumb_handoff_to_running_instance(const List<String> &p_args) {
+	if (_left_alone(p_args)) {
+		return false;
+	}
+	const Vector<String> files = _handed_files(p_args);
+	if (files.is_empty()) {
 		return false;
 	}
 
@@ -206,5 +230,257 @@ bool crumb_handoff_to_running_instance(const List<String> &p_args) {
 		return false;
 	}
 
-	return _send(endpoint, payload.utf8());
+	return _send(endpoint, String("\n").join(files).utf8());
 }
+
+// --- The restart through Steam -----------------------------------------------------------------------------
+//
+// Steam's own check (SteamAPI_RestartAppIfNecessary) decides: true means this copy was not started by Steam, and
+// Steam has been told to start the game. The files this launch was given are left in user://pending_open.json,
+// the file LaunchFiles.cs reads, and a copy that is already running looks at it too. Steam gets no arguments.
+//
+// This never makes a start worse: when the library is not there, has no such function, or the pending file
+// cannot be held, it returns false and the C# side does what it has always done. After a true, this process
+// exits, so the C# side never asks a second time.
+
+#if !defined(TOOLS_ENABLED) && !defined(DEBUG_ENABLED) && (defined(WINDOWS_ENABLED) || defined(LINUXBSD_ENABLED) || defined(MACOS_ENABLED))
+#define CRUMB_STEAM_RESTART
+#endif
+
+#ifdef CRUMB_STEAM_RESTART
+
+// A pending file older than this is from a Steam start that never came (LaunchFiles.PendingLifetime).
+static const int64_t PENDING_LIFETIME_SECONDS = 15 * 60;
+
+// The pending file, held against every other launch (.NET's FileShare.None: no sharing on Windows, flock elsewhere).
+class PendingFile {
+#ifdef WINDOWS_ENABLED
+	HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+	int handle = -1;
+#endif
+
+public:
+	bool hold(const String &p_path) {
+		// Up to about two seconds while another launch holds it, as LaunchFiles.LockPending waits.
+		for (int i = 0; i < 40; i++) {
+#ifdef WINDOWS_ENABLED
+			handle = CreateFileW((LPCWSTR)p_path.utf16().get_data(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (handle != INVALID_HANDLE_VALUE) {
+				return true;
+			}
+			if (GetLastError() != ERROR_SHARING_VIOLATION) {
+				return false;
+			}
+#else
+			handle = open(p_path.utf8().get_data(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+			if (handle < 0) {
+				return false;
+			}
+			if (flock(handle, LOCK_EX | LOCK_NB) == 0) {
+				return true;
+			}
+			close(handle);
+			handle = -1;
+#endif
+			OS::get_singleton()->delay_usec(50000);
+		}
+		return false;
+	}
+
+	String read() {
+		Vector<uint8_t> bytes;
+		uint8_t chunk[4096];
+		for (;;) {
+#ifdef WINDOWS_ENABLED
+			DWORD got = 0;
+			if (!ReadFile(handle, chunk, sizeof(chunk), &got, nullptr) || got == 0) {
+				break;
+			}
+#else
+			const ssize_t got = ::read(handle, chunk, sizeof(chunk));
+			if (got <= 0) {
+				break;
+			}
+#endif
+			const int64_t old = bytes.size();
+			bytes.resize(old + got);
+			memcpy(bytes.ptrw() + old, chunk, got);
+			if (bytes.size() > 4 * 1024 * 1024) {
+				return String(); // Not a file CRUMB wrote.
+			}
+		}
+		return String::utf8((const char *)bytes.ptr(), bytes.size());
+	}
+
+	bool write(const String &p_text) {
+		const CharString utf8 = p_text.utf8();
+#ifdef WINDOWS_ENABLED
+		DWORD written = 0;
+		return SetFilePointer(handle, 0, nullptr, FILE_BEGIN) == 0 && SetEndOfFile(handle) &&
+				WriteFile(handle, utf8.get_data(), (DWORD)utf8.length(), &written, nullptr) && written == (DWORD)utf8.length();
+#else
+		return ftruncate(handle, 0) == 0 && lseek(handle, 0, SEEK_SET) == 0 &&
+				::write(handle, utf8.get_data(), utf8.length()) == (ssize_t)utf8.length();
+#endif
+	}
+
+	~PendingFile() {
+#ifdef WINDOWS_ENABLED
+		if (handle != INVALID_HANDLE_VALUE) {
+			CloseHandle(handle);
+		}
+#else
+		if (handle >= 0) {
+			close(handle); // Lets go of the flock too.
+		}
+#endif
+	}
+};
+
+// Whether a Steam client is installed for this user. Without one there is nobody to restart through, and the
+// C# side opens the files in this copy.
+static bool _steam_installed() {
+#if defined(WINDOWS_ENABLED)
+	WCHAR path[1024] = {};
+	DWORD size = sizeof(path) - sizeof(WCHAR);
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) {
+		return false;
+	}
+	const DWORD attributes = GetFileAttributesW(path);
+	return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#elif defined(MACOS_ENABLED)
+	return DirAccess::exists(OS::get_singleton()->get_environment("HOME").path_join("Library/Application Support/Steam"));
+#else
+	return DirAccess::exists(OS::get_singleton()->get_environment("HOME").path_join(".steam"));
+#endif
+}
+
+// The Steam library: beside the executable, or in the folder the .NET files are exported to.
+static String _steam_library() {
+#if defined(WINDOWS_ENABLED)
+	const String name = sizeof(void *) == 8 ? "steam_api64.dll" : "steam_api.dll";
+	const String platform = "windows";
+#elif defined(MACOS_ENABLED)
+	const String name = "libsteam_api.dylib";
+	const String platform = "macos";
+#else
+	const String name = "libsteam_api.so";
+	const String platform = "linuxbsd";
+#endif
+	String app = ProjectSettings::get_singleton()->get_setting_with_override("dotnet/project/assembly_name");
+	if (app.is_empty()) {
+		app = ProjectSettings::get_singleton()->get_setting_with_override("application/config/name");
+	}
+	const String data_dir = "data_" + app + "_" + platform + "_" + Engine::get_singleton()->get_architecture_name();
+	const String exe_dir = OS::get_singleton()->get_executable_path().get_base_dir();
+
+	const String places[] = {
+		exe_dir.path_join(name),
+		exe_dir.path_join(data_dir).path_join(name),
+#ifdef MACOS_ENABLED
+		OS::get_singleton()->get_bundle_resource_dir().path_join(data_dir).path_join(name),
+#endif
+	};
+	for (const String &place : places) {
+		if (place.is_absolute_path() && FileAccess::exists(place)) {
+			return place;
+		}
+	}
+	return String();
+}
+
+typedef bool (*RestartAppIfNecessary)(uint32_t p_app_id);
+
+// Steam's check, or null. The library stays loaded: the C# side uses the same one when this copy carries on.
+static RestartAppIfNecessary _steam_check() {
+	const String library = _steam_library();
+	if (library.is_empty()) {
+		return nullptr;
+	}
+#ifdef WINDOWS_ENABLED
+	const String path = library.replace_char('/', '\\');
+	HMODULE module = LoadLibraryExW((LPCWSTR)path.utf16().get_data(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+	return module ? (RestartAppIfNecessary)(void *)GetProcAddress(module, "SteamAPI_RestartAppIfNecessary") : nullptr;
+#else
+	void *module = dlopen(library.utf8().get_data(), RTLD_NOW | RTLD_LOCAL);
+	return module ? (RestartAppIfNecessary)dlsym(module, "SteamAPI_RestartAppIfNecessary") : nullptr;
+#endif
+}
+
+// This launch's files, with those another launch left in the last few minutes: several files opened at once start
+// one process each, and the one game Steam starts opens them all.
+static String _pending_text(const String &p_earlier, const Vector<String> &p_files) {
+	const int64_t now = (int64_t)OS::get_singleton()->get_unix_time();
+	Array files;
+	for (const String &file : p_files) {
+		files.push_back(file);
+	}
+
+	Ref<JSON> json;
+	json.instantiate();
+	if (!p_earlier.is_empty() && json->parse(p_earlier) == OK && json->get_data().get_type() == Variant::DICTIONARY) {
+		const Dictionary earlier = json->get_data();
+		const int64_t age = now - (int64_t)earlier.get("Written", 0);
+		const Variant others = earlier.get("Files", Array());
+		if (age >= 0 && age <= PENDING_LIFETIME_SECONDS && others.get_type() == Variant::ARRAY) {
+			for (const Variant &other : (Array)others) {
+				if (other.get_type() == Variant::STRING && !files.has(other)) {
+					files.push_back(other);
+				}
+			}
+		}
+	}
+
+	Dictionary pending;
+	pending["Written"] = now;
+	pending["Files"] = files;
+	return JSON::stringify(pending);
+}
+
+bool crumb_restart_through_steam(const List<String> &p_args) {
+	const int64_t app_id = GLOBAL_GET("application/run/steam_app_id");
+	if (app_id <= 0 || app_id > UINT32_MAX || _left_alone(p_args)) {
+		return false;
+	}
+	for (const String &arg : p_args) {
+		if (arg == "--unregister-file-types") {
+			return false; // Steam's uninstall run, which does its work outside Steam.
+		}
+	}
+	// Started by Steam, or a local try of a release build.
+	if (OS::get_singleton()->get_environment("SteamAppId") == itos(app_id) ||
+			FileAccess::exists(OS::get_singleton()->get_executable_path().get_base_dir().path_join("steam_appid.txt"))) {
+		return false;
+	}
+	if (!_steam_installed()) {
+		return false;
+	}
+	RestartAppIfNecessary restart = _steam_check();
+	if (!restart) {
+		return false;
+	}
+
+	// The pending file is held before Steam is asked, so a copy Steam starts waits for it to be written.
+	const Vector<String> files = _handed_files(p_args);
+	PendingFile pending;
+	if (!files.is_empty() && !pending.hold(OS::get_singleton()->get_user_data_dir().path_join("pending_open.json"))) {
+		return false;
+	}
+	if (!restart((uint32_t)app_id)) {
+		return false;
+	}
+	if (!files.is_empty() && !pending.write(_pending_text(pending.read(), files))) {
+		return false; // The C# side opens the files in this copy.
+	}
+	print_line("[Steam] started outside Steam: Steam starts the game and this copy quits before its window.");
+	return true;
+}
+
+#else
+
+bool crumb_restart_through_steam(const List<String> &p_args) {
+	return false;
+}
+
+#endif // CRUMB_STEAM_RESTART

@@ -2339,6 +2339,23 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 	state.canvas_instance_batches.clear();
 }
 
+// CRUMB: moves a glyph so its bitmap lies on whole physical pixels (the text server has already made the
+// horizontal distances between glyphs of one item whole). p_transform takes the item to physical pixels. Left
+// alone when the glyph is turned, or not drawn one bitmap pixel to one physical pixel, as under a zoom.
+static void _snap_glyph(const Transform2D &p_transform, const Size2 &p_bitmap_size, Rect2 &r_rect) {
+	const Vector2 scale(p_transform.columns[0].x, p_transform.columns[1].y);
+	if (!Math::is_zero_approx(p_transform.columns[0].y) || !Math::is_zero_approx(p_transform.columns[1].x) || scale.x <= 0 || scale.y <= 0) {
+		return;
+	}
+	const Size2 drawn = r_rect.size * scale;
+	if (Math::abs(drawn.x - p_bitmap_size.x) > 0.05 || Math::abs(drawn.y - p_bitmap_size.y) > 0.05) {
+		return;
+	}
+	// A hair above a half, so a line of text exactly between two pixels does not split on rounding error.
+	const Vector2 at = r_rect.position * scale + p_transform.columns[2] + Vector2(0.505, 0.505);
+	r_rect.position = (at.floor() - p_transform.columns[2]) / scale;
+}
+
 void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTarget p_render_target, const Transform2D &p_base_transform, Item *&r_current_clip, Light *p_lights, bool &r_batch_broken, bool &r_sdf_used, Batch *&r_current_batch) {
 	const RenderingServer::CanvasItemTextureFilter texture_filter = p_item->texture_filter == RS::CANVAS_ITEM_TEXTURE_FILTER_DEFAULT ? default_filter : p_item->texture_filter;
 	const RenderingServer::CanvasItemTextureRepeat texture_repeat = p_item->texture_repeat == RS::CANVAS_ITEM_TEXTURE_REPEAT_DEFAULT ? default_repeat : p_item->texture_repeat;
@@ -2479,6 +2496,10 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 					if (dst_rect.size.height < 0) {
 						dst_rect.position.y += dst_rect.size.height;
 						dst_rect.size.height *= -1;
+					}
+
+					if ((rect->flags & CANVAS_RECT_SNAP_TEXT) && p_item->repeat_source_item == nullptr) { // CRUMB
+						_snap_glyph(p_item->final_transform * draw_transform, rect->source.size, dst_rect);
 					}
 
 					if (rect->flags & CANVAS_RECT_FLIP_H) {

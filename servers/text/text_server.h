@@ -231,6 +231,7 @@ public:
 
 protected:
 	static double vp_oversampling;
+	static bool vp_snap_text; // CRUMB
 	HashMap<char32_t, char32_t> diacritics_map;
 	void _diacritics_map_add(const String &p_from, char32_t p_to);
 	void _init_diacritics_map();
@@ -613,6 +614,12 @@ public:
 
 	static void set_current_drawn_item_oversampling(double p_vp_oversampling) { vp_oversampling = p_vp_oversampling; }
 	static double get_current_drawn_item_oversampling() { return vp_oversampling; }
+
+	// CRUMB: whether glyphs of the item being drawn land on whole physical pixels at a fractional UI scale
+	// (gui/fonts/snap_text_at_fractional_scale). Set by CanvasItem for the length of a draw.
+	static void set_current_drawn_item_snap_text(bool p_snap) { vp_snap_text = p_snap; }
+	// True for a scale such as 1.25 or 1.5. Whole scales draw exactly as they always have.
+	static bool is_oversampling_fractional(double p_oversampling) { return Math::abs(p_oversampling - Math::round(p_oversampling)) > 0.001; }
 
 	virtual void cleanup() {}
 

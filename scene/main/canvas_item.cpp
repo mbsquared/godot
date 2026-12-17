@@ -31,6 +31,8 @@
 #include "canvas_item.h"
 #include "canvas_item.compat.inc"
 
+#include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "scene/2d/canvas_group.h"
 #include "scene/main/canvas_layer.h"
 #include "scene/main/window.h"
@@ -130,6 +132,18 @@ CanvasItem *CanvasItem::get_current_item_drawn() {
 	return current_item_drawn;
 }
 
+// CRUMB: text snaps to whole physical pixels in a window at a fractional UI scale, when the project asks for it.
+// Never in a SubViewport, whose picture goes on to a 3D surface or is scaled again, nor on a turned or
+// mirrored item. A zoomed item is left alone by the renderer, which is where its final scale is known.
+bool CanvasItem::_snaps_text() const {
+	static const bool enabled = bool(GLOBAL_GET("gui/fonts/snap_text_at_fractional_scale")) && OS::get_singleton()->get_current_rendering_method() != "gl_compatibility";
+	if (!enabled || !TextServer::is_oversampling_fractional(get_viewport()->get_oversampling()) || Object::cast_to<SubViewport>(get_viewport())) {
+		return false;
+	}
+	const Transform2D xform = get_global_transform();
+	return Math::is_zero_approx(xform.columns[0].y) && Math::is_zero_approx(xform.columns[1].x) && xform.columns[0].x > 0 && xform.columns[1].y > 0;
+}
+
 void CanvasItem::_redraw_callback() {
 	if (!is_inside_tree()) {
 		pending_update = false;
@@ -144,12 +158,14 @@ void CanvasItem::_redraw_callback() {
 	if (is_visible_in_tree()) {
 		drawing = true;
 		TextServer::set_current_drawn_item_oversampling(get_viewport()->get_oversampling());
+		TextServer::set_current_drawn_item_snap_text(_snaps_text()); // CRUMB
 		current_item_drawn = this;
 		notification(NOTIFICATION_DRAW);
 		emit_signal(SceneStringName(draw));
 		GDVIRTUAL_CALL(_draw);
 		current_item_drawn = nullptr;
 		TextServer::set_current_drawn_item_oversampling(0.0);
+		TextServer::set_current_drawn_item_snap_text(false); // CRUMB
 		drawing = false;
 		draw_commands_dirty = true;
 	}

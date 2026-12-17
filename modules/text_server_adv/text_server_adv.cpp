@@ -1231,6 +1231,9 @@ _FORCE_INLINE_ TextServerAdvanced::FontGlyph TextServerAdvanced::rasterize_bitma
 /* Font Cache                                                            */
 /*************************************************************************/
 
+// CRUMB: a glyph index bit beside the subpixel shift (bits 27, 28): the shift counts quarters, at any font size.
+static constexpr int32_t GLYPH_QUARTER_STEPS = 1 << 29;
+
 bool TextServerAdvanced::_ensure_glyph(FontAdvanced *p_font_data, const Vector2i &p_size, int32_t p_glyph, FontGlyph &r_glyph, uint32_t p_oversampling) const {
 	FontForSizeAdvanced *fd = nullptr;
 	ERR_FAIL_COND_V(!_ensure_cache_for_size(p_font_data, p_size, fd, false, p_oversampling), false);
@@ -1301,7 +1304,10 @@ bool TextServerAdvanced::_ensure_glyph(FontAdvanced *p_font_data, const Vector2i
 		}
 
 		if (!p_font_data->msdf) {
-			if ((p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && p_size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
+			if (p_glyph & GLYPH_QUARTER_STEPS) { // CRUMB
+				FT_Pos xshift = (int)((p_glyph >> 27) & 3) << 4;
+				FT_Outline_Translate(&fd->face->glyph->outline, xshift, 0);
+			} else if ((p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && p_size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
 				FT_Pos xshift = (int)((p_glyph >> 27) & 3) << 4;
 				FT_Outline_Translate(&fd->face->glyph->outline, xshift, 0);
 			} else if ((p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (p_font_data->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && p_size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
@@ -4010,6 +4016,13 @@ void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 	int32_t index = p_index & 0xffffff; // Remove subpixel shifts.
 	bool lcd_aa = false;
 
+	// CRUMB: at a fractional UI scale the glyph origin goes to a whole physical pixel, with the rest of its
+	// horizontal position carried by one of four prerendered quarter steps, so letters stay evenly spaced.
+	// Only the horizontal part is settled here, relative to the item; where the item itself lands is known when
+	// it is rendered, and the renderer finishes the snap there (CANVAS_RECT_SNAP_TEXT).
+	const bool snap_text = vp_snap_text && viewport_oversampling && !skip_oversampling && is_oversampling_fractional(vp_oversampling) && _font_get_scale(p_font_rid, p_size) == 1.0;
+	double snap_x = Math::floor(p_pos.x * vp_oversampling + 0.5); // In physical pixels.
+
 #ifdef MODULE_FREETYPE_ENABLED
 	if (!fd->msdf && ffsd->face) {
 		// LCD layout, bits 24, 25, 26
@@ -4021,7 +4034,11 @@ void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 			}
 		}
 		// Subpixel X-shift, bits 27, 28
-		if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
+		if (snap_text) { // CRUMB
+			const double steps = Math::floor(4.0 * p_pos.x * vp_oversampling + 0.5);
+			snap_x = Math::floor(steps / 4.0);
+			index = index | ((int)(steps - 4.0 * snap_x) << 27) | GLYPH_QUARTER_STEPS;
+		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
 			int xshift = (int)(Math::floor(4 * (p_pos.x + 0.125)) - 4 * Math::floor(p_pos.x + 0.125));
 			index = index | (xshift << 27);
 		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
@@ -4071,6 +4088,9 @@ void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 					cpos += fgl.rect.position * (double)p_size / (double)fd->msdf_source_size;
 					Size2 csize = fgl.rect.size * (double)p_size / (double)fd->msdf_source_size;
 					RenderingServer::get_singleton()->canvas_item_add_msdf_texture_rect_region(p_canvas, Rect2(cpos, csize), texture, fgl.uv_rect, modulate, 0, fd->msdf_range, (double)p_size / (double)fd->msdf_source_size);
+				} else if (snap_text) { // CRUMB
+					const Point2 cpos = Point2(snap_x / vp_oversampling, p_pos.y) + fgl.rect.position / vp_oversampling;
+					RenderingServer::get_singleton()->canvas_item_add_snapped_glyph(p_canvas, Rect2(cpos, fgl.rect.size / vp_oversampling), texture, fgl.uv_rect, modulate, lcd_aa);
 				} else {
 					Point2 cpos = p_pos;
 					double scale = _font_get_scale(p_font_rid, p_size) / oversampling_factor;
@@ -4156,6 +4176,13 @@ void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const R
 	int32_t index = p_index & 0xffffff; // Remove subpixel shifts.
 	bool lcd_aa = false;
 
+	// CRUMB: at a fractional UI scale the glyph origin goes to a whole physical pixel, with the rest of its
+	// horizontal position carried by one of four prerendered quarter steps, so letters stay evenly spaced.
+	// Only the horizontal part is settled here, relative to the item; where the item itself lands is known when
+	// it is rendered, and the renderer finishes the snap there (CANVAS_RECT_SNAP_TEXT).
+	const bool snap_text = vp_snap_text && viewport_oversampling && !skip_oversampling && is_oversampling_fractional(vp_oversampling) && _font_get_scale(p_font_rid, p_size) == 1.0;
+	double snap_x = Math::floor(p_pos.x * vp_oversampling + 0.5); // In physical pixels.
+
 #ifdef MODULE_FREETYPE_ENABLED
 	if (!fd->msdf && ffsd->face) {
 		// LCD layout, bits 24, 25, 26
@@ -4167,7 +4194,11 @@ void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const R
 			}
 		}
 		// Subpixel X-shift, bits 27, 28
-		if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
+		if (snap_text) { // CRUMB
+			const double steps = Math::floor(4.0 * p_pos.x * vp_oversampling + 0.5);
+			snap_x = Math::floor(steps / 4.0);
+			index = index | ((int)(steps - 4.0 * snap_x) << 27) | GLYPH_QUARTER_STEPS;
+		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
 			int xshift = (int)(Math::floor(4 * (p_pos.x + 0.125)) - 4 * Math::floor(p_pos.x + 0.125));
 			index = index | (xshift << 27);
 		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
@@ -4213,6 +4244,9 @@ void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const R
 					cpos += fgl.rect.position * (double)p_size / (double)fd->msdf_source_size;
 					Size2 csize = fgl.rect.size * (double)p_size / (double)fd->msdf_source_size;
 					RenderingServer::get_singleton()->canvas_item_add_msdf_texture_rect_region(p_canvas, Rect2(cpos, csize), texture, fgl.uv_rect, modulate, p_outline_size, fd->msdf_range, (double)p_size / (double)fd->msdf_source_size);
+				} else if (snap_text) { // CRUMB
+					const Point2 cpos = Point2(snap_x / vp_oversampling, p_pos.y) + fgl.rect.position / vp_oversampling;
+					RenderingServer::get_singleton()->canvas_item_add_snapped_glyph(p_canvas, Rect2(cpos, fgl.rect.size / vp_oversampling), texture, fgl.uv_rect, modulate, lcd_aa);
 				} else {
 					Point2 cpos = p_pos;
 					double scale = _font_get_scale(p_font_rid, p_size) / oversampling_factor;

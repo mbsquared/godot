@@ -1589,6 +1589,20 @@ void RendererCanvasCull::canvas_item_add_msdf_texture_rect_region(RID p_item, co
 	rect->px_range = p_px_range;
 }
 
+// CRUMB: a glyph the renderer puts on whole physical pixels when it is drawn pixel for pixel.
+void RendererCanvasCull::canvas_item_add_snapped_glyph(RID p_item, const Rect2 &p_rect, RID p_texture, const Rect2 &p_src_rect, const Color &p_modulate, bool p_lcd) {
+	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
+	ERR_FAIL_NULL(canvas_item);
+
+	Item::CommandRect *rect = canvas_item->alloc_command<Item::CommandRect>();
+	ERR_FAIL_NULL(rect);
+	rect->modulate = p_modulate;
+	rect->rect = p_rect;
+	rect->texture = p_texture;
+	rect->source = p_src_rect;
+	rect->flags = RendererCanvasRender::CANVAS_RECT_REGION | RendererCanvasRender::CANVAS_RECT_SNAP_TEXT | (p_lcd ? RendererCanvasRender::CANVAS_RECT_LCD : 0);
+}
+
 void RendererCanvasCull::canvas_item_add_lcd_texture_rect_region(RID p_item, const Rect2 &p_rect, RID p_texture, const Rect2 &p_src_rect, const Color &p_modulate) {
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);

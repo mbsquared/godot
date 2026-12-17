@@ -194,6 +194,7 @@ bool Glyph::operator>(const Glyph &p_a) const {
 }
 
 double TextServer::vp_oversampling = 0.0;
+bool TextServer::vp_snap_text = false;
 
 void TextServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_feature", "feature"), &TextServer::has_feature);
