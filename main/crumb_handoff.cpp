@@ -235,13 +235,18 @@ bool crumb_handoff_to_running_instance(const List<String> &p_args) {
 
 // --- The restart through Steam -----------------------------------------------------------------------------
 //
-// Steam's own check (SteamAPI_RestartAppIfNecessary) decides: true means this copy was not started by Steam, and
-// Steam has been told to start the game. The files this launch was given are left in user://pending_open.json,
-// the file LaunchFiles.cs reads, and a copy that is already running looks at it too. Steam gets no arguments.
+// Steam must never be given arguments: it stops and asks the player whether to allow them. So there are two ways:
 //
-// This never makes a start worse: when the library is not there, has no such function, or the pending file
-// cannot be held, it returns false and the C# side does what it has always done. After a true, this process
-// exits, so the C# side never asks a second time.
+// - Opened with no files: Steam's own check (SteamAPI_RestartAppIfNecessary) decides. True means this copy was not
+//   started by Steam, and Steam has been told to start the game. That call hands this process's whole command line
+//   on to Steam, which is why a launch with files cannot use it (measured 2026-12-17: a double-clicked design
+//   brought up "Launch Game with custom arguments").
+// - Opened with files: they are left in user://pending_open.json, the file LaunchFiles.cs reads, which a copy that is
+//   already running looks at too, and Steam is started with the App ID alone, as LaunchFiles.cs does it.
+//
+// This never makes a start worse: when the library is not there, has no such function, the pending file cannot be
+// held, or Steam cannot be started, it returns false and the C# side does what it has always done. After a true,
+// this process exits, so the C# side never asks a second time.
 
 #if !defined(TOOLS_ENABLED) && !defined(DEBUG_ENABLED) && (defined(WINDOWS_ENABLED) || defined(LINUXBSD_ENABLED) || defined(MACOS_ENABLED))
 #define CRUMB_STEAM_RESTART
@@ -338,17 +343,27 @@ public:
 	}
 };
 
+#ifdef WINDOWS_ENABLED
+// This user's Steam client, or empty.
+static String _steam_exe() {
+	WCHAR path[1024] = {};
+	DWORD size = sizeof(path) - sizeof(WCHAR);
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) {
+		return String();
+	}
+	const DWORD attributes = GetFileAttributesW(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		return String();
+	}
+	return String::utf16((const char16_t *)path);
+}
+#endif
+
 // Whether a Steam client is installed for this user. Without one there is nobody to restart through, and the
 // C# side opens the files in this copy.
 static bool _steam_installed() {
 #if defined(WINDOWS_ENABLED)
-	WCHAR path[1024] = {};
-	DWORD size = sizeof(path) - sizeof(WCHAR);
-	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamExe", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) {
-		return false;
-	}
-	const DWORD attributes = GetFileAttributesW(path);
-	return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	return !_steam_exe().is_empty();
 #elif defined(MACOS_ENABLED)
 	return DirAccess::exists(OS::get_singleton()->get_environment("HOME").path_join("Library/Application Support/Steam"));
 #else
@@ -408,6 +423,18 @@ static RestartAppIfNecessary _steam_check() {
 #endif
 }
 
+// Has Steam start the game with no arguments.
+static bool _start_through_steam(int64_t p_app_id) {
+#ifdef WINDOWS_ENABLED
+	List<String> args;
+	args.push_back("-applaunch");
+	args.push_back(itos(p_app_id));
+	return OS::get_singleton()->create_process(_steam_exe(), args) == OK;
+#else
+	return OS::get_singleton()->shell_open("steam://run/" + itos(p_app_id)) == OK;
+#endif
+}
+
 // This launch's files, with those another launch left in the last few minutes: several files opened at once start
 // one process each, and the one game Steam starts opens them all.
 static String _pending_text(const String &p_earlier, const Vector<String> &p_files) {
@@ -456,22 +483,27 @@ bool crumb_restart_through_steam(const List<String> &p_args) {
 	if (!_steam_installed()) {
 		return false;
 	}
-	RestartAppIfNecessary restart = _steam_check();
-	if (!restart) {
-		return false;
-	}
 
-	// The pending file is held before Steam is asked, so a copy Steam starts waits for it to be written.
 	const Vector<String> files = _handed_files(p_args);
-	PendingFile pending;
-	if (!files.is_empty() && !pending.hold(OS::get_singleton()->get_user_data_dir().path_join("pending_open.json"))) {
-		return false;
-	}
-	if (!restart((uint32_t)app_id)) {
-		return false;
-	}
-	if (!files.is_empty() && !pending.write(_pending_text(pending.read(), files))) {
-		return false; // The C# side opens the files in this copy.
+	if (files.is_empty()) {
+		RestartAppIfNecessary restart = _steam_check();
+		if (!restart || !restart((uint32_t)app_id)) {
+			return false;
+		}
+	} else {
+		// Held until Steam has been told, so a copy Steam starts waits for it to be written.
+		PendingFile pending;
+		if (!pending.hold(OS::get_singleton()->get_user_data_dir().path_join("pending_open.json"))) {
+			return false;
+		}
+		const String earlier = pending.read();
+		if (!pending.write(_pending_text(earlier, files))) {
+			return false; // The C# side opens the files in this copy.
+		}
+		if (!_start_through_steam(app_id)) {
+			pending.write(earlier); // This copy opens its own files, so they come out of it again.
+			return false;
+		}
 	}
 	print_line("[Steam] started outside Steam: Steam starts the game and this copy quits before its window.");
 	return true;
