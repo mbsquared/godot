@@ -5,8 +5,11 @@
 #define MAX_VOXEL_GI_INSTANCES 8
 #define MAX_VIEWS 2
 
+#ifndef MOLTENVK_USED // On Intel Macs subgroup operations spoil the derivatives at triangle edges.
 #extension GL_KHR_shader_subgroup_ballot : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#define USE_SUBGROUPS
+#endif // MOLTENVK_USED
 
 #include "../cluster_data_inc.glsl"
 #include "../decal_data_inc.glsl"
