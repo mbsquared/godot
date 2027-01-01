@@ -804,10 +804,12 @@ void Window::_event_callback(DisplayServer::WindowEvent p_event) {
 			if (!is_inside_tree()) {
 				return;
 			}
+			// CRUMB: taken before the events below are flushed. A click among them can take this window out of the tree (a menu item that moves the panel its menu belongs to), and get_tree() is null after that.
+			Window *root = get_tree()->get_root();
+
 			// Ensure keeping the order of input events and window events when input events are buffered or accumulated.
 			Input::get_singleton()->flush_buffered_events();
 
-			Window *root = get_tree()->get_root();
 			if (!root->gui.windowmanager_window_over) {
 #ifdef DEV_ENABLED
 				WARN_PRINT_ONCE("Exiting a window while no window is hovered should never happen in DisplayServer.");
@@ -817,7 +819,9 @@ void Window::_event_callback(DisplayServer::WindowEvent p_event) {
 			mouse_in_window = false;
 			root->gui.windowmanager_window_over->_mouse_leave_viewport();
 			root->gui.windowmanager_window_over = nullptr;
-			_propagate_window_notification(this, NOTIFICATION_WM_MOUSE_EXIT);
+			if (is_inside_tree()) {
+				_propagate_window_notification(this, NOTIFICATION_WM_MOUSE_EXIT);
+			}
 		} break;
 		case DisplayServer::WINDOW_EVENT_FOCUS_IN: {
 			focused = true;
