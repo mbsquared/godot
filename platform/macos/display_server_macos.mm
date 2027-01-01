@@ -2492,7 +2492,7 @@ void DisplayServerMacOS::window_set_custom_window_buttons(WindowData &p_wd, bool
 		[[p_wd.window_object standardWindowButton:NSWindowCloseButton] setHidden:YES];
 
 		p_wd.window_button_view = [[GodotButtonView alloc] initWithFrame:NSZeroRect];
-		[p_wd.window_button_view initButtons:window_buttons_spacing offset:NSMakePoint(p_wd.wb_offset.x, p_wd.wb_offset.y) rtl:is_rtl];
+		[p_wd.window_button_view initButtons:window_buttons_spacing offset:NSMakePoint(p_wd.wb_offset.x, p_wd.wb_offset.y) rtl:is_rtl closeOnly:(p_wd.no_min_btn && p_wd.no_max_btn)];
 		[p_wd.window_view addSubview:p_wd.window_button_view];
 
 		[[p_wd.window_object standardWindowButton:NSWindowMiniaturizeButton] setHidden:(p_wd.no_min_btn && p_wd.no_max_btn)];
@@ -2514,16 +2514,24 @@ void DisplayServerMacOS::window_set_flag(WindowFlags p_flag, bool p_enabled, Win
 
 	switch (p_flag) {
 		case WINDOW_FLAG_MINIMIZE_DISABLED: {
+			const bool no_min_btn_changed = wd.no_min_btn != p_enabled;
 			wd.no_min_btn = p_enabled;
 			[[wd.window_object standardWindowButton:NSWindowMiniaturizeButton] setEnabled:!p_enabled];
 			[[wd.window_object standardWindowButton:NSWindowMiniaturizeButton] setHidden:(wd.no_min_btn && wd.no_max_btn)];
 			[[wd.window_object standardWindowButton:NSWindowZoomButton] setHidden:(wd.no_min_btn && wd.no_max_btn)];
+			if (no_min_btn_changed && wd.window_button_view) {
+				window_set_custom_window_buttons(wd, true); // CRUMB: these flags decide the size of the buttons, and a new window gets them after its buttons.
+			}
 		} break;
 		case WINDOW_FLAG_MAXIMIZE_DISABLED: {
+			const bool no_max_btn_changed = wd.no_max_btn != p_enabled;
 			wd.no_max_btn = p_enabled;
 			[[wd.window_object standardWindowButton:NSWindowZoomButton] setEnabled:!p_enabled];
 			[[wd.window_object standardWindowButton:NSWindowMiniaturizeButton] setHidden:(wd.no_min_btn && wd.no_max_btn)];
 			[[wd.window_object standardWindowButton:NSWindowZoomButton] setHidden:(wd.no_min_btn && wd.no_max_btn)];
+			if (no_max_btn_changed && wd.window_button_view) {
+				window_set_custom_window_buttons(wd, true); // CRUMB: these flags decide the size of the buttons, and a new window gets them after its buttons.
+			}
 		} break;
 		case WINDOW_FLAG_RESIZE_DISABLED: {
 			wd.resize_disabled = p_enabled;

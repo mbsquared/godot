@@ -47,19 +47,22 @@
 	return self;
 }
 
-- (void)initButtons:(CGFloat)button_spacing offset:(NSPoint)button_offset rtl:(bool)is_rtl {
+- (void)initButtons:(CGFloat)button_spacing offset:(NSPoint)button_offset rtl:(bool)is_rtl closeOnly:(bool)close_only {
 	spacing = button_spacing;
 	rtl = is_rtl;
 
-	close_button = [NSWindow standardWindowButton:NSWindowCloseButton forStyleMask:NSWindowStyleMaskTitled];
+	// CRUMB: a window that can be neither minimized nor zoomed is a tool window, and gets the small buttons AppKit gives its own (10 pt, not 14).
+	const NSWindowStyleMask style = close_only ? (NSWindowStyleMaskTitled | NSWindowStyleMaskUtilityWindow) : NSWindowStyleMaskTitled;
+
+	close_button = [NSWindow standardWindowButton:NSWindowCloseButton forStyleMask:style];
 	[close_button setFrameOrigin:NSMakePoint(rtl ? spacing * 2 : 0, 0)];
 	[self addSubview:close_button];
 
-	miniaturize_button = [NSWindow standardWindowButton:NSWindowMiniaturizeButton forStyleMask:NSWindowStyleMaskTitled];
+	miniaturize_button = [NSWindow standardWindowButton:NSWindowMiniaturizeButton forStyleMask:style];
 	[miniaturize_button setFrameOrigin:NSMakePoint(spacing, 0)];
 	[self addSubview:miniaturize_button];
 
-	zoom_button = [NSWindow standardWindowButton:NSWindowZoomButton forStyleMask:NSWindowStyleMaskTitled];
+	zoom_button = [NSWindow standardWindowButton:NSWindowZoomButton forStyleMask:style];
 	[zoom_button setFrameOrigin:NSMakePoint(rtl ? 0 : spacing * 2, 0)];
 	[self addSubview:zoom_button];
 
@@ -131,8 +134,13 @@
 }
 
 - (void)displayButtons {
-	for (NSView *subview in self.subviews) {
-		[subview setNeedsDisplay:YES];
+	// CRUMB: macOS 27 asks _mouseInGroup: again only when a button's own state changes, so the hover symbols stayed away until the first click. Changing the state and back makes it ask. A button being pressed is left alone.
+	for (NSButton *button in self.subviews) {
+		[button setNeedsDisplay:YES];
+		if (![button isHighlighted]) {
+			[button setHighlighted:YES];
+			[button setHighlighted:NO];
+		}
 	}
 }
 
